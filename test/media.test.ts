@@ -5,7 +5,7 @@ import { openApp } from "../src/app.ts";
 import { backup, restore } from "../src/backup.ts";
 import { reapplyErasures } from "../src/core/media.ts";
 import { Db } from "../src/db.ts";
-import { type Answer, browser, OPERATOR, transcribed, wav, world } from "./helpers.ts";
+import { type Answer, browser, OPERATOR, transcribed, wav, world, zip } from "./helpers.ts";
 
 const files = (dir: string): string[] =>
     existsSync(dir)
@@ -99,6 +99,63 @@ describe("uploads", () => {
                 text: "Same for me.",
             }),
         ]);
+    });
+
+    it("makes a Word document's text a transcript, without deleted text or duplicates", async () => {
+        const w = world();
+        const t = await w.project("word");
+        const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+        const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${W} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Interviewer: How do you export today?</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Ana: The CSV </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>export</w:t></w:r><w:del><w:r><w:delText> never</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> is slow &amp; I copy &lt;tables&gt; by hand&#8230;</w:t></w:r></w:p>
+<w:p/>
+<w:p><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:t>Notes on zorblatquux</w:t></w:r></w:p>
+<mc:AlternateContent><mc:Choice Requires="wps"><w:p><w:r><w:t>In a text box</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>In a text box</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>
+</w:body></w:document>`;
+        const rels = (target: string) =>
+            `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${target}"/></Relationships>`;
+        const docx = zip({
+            "[Content_Types].xml": "<Types/>",
+            "_rels/.rels": rels("word/document.xml"),
+            "word/document.xml": xml,
+        });
+        const r = await w.upload(t.editor, t.study, docx, "Call notes.docx");
+        expect(r.status).toBe(201);
+        expect(r.data.media).toMatchObject({ kind: "document", status: "transcribed" });
+        const d = await w.call(t.viewer, "getMedia", { media: r.data.media.id });
+        expect(d.segments.map((s: Answer) => [s.speaker, s.text])).toEqual([
+            ["Interviewer", "How do you export today?"],
+            ["Ana", "The CSV export is slow & I copy <tables> by hand…"],
+            ["", "Notes on zorblatquux"],
+            ["", "In a text box"],
+        ]);
+        expect((await w.call(t.viewer, "search", { q: "zorblatquux" })).results).toHaveLength(1);
+        await w.call(t.editor, "createHighlight", {
+            media: r.data.media.id,
+            startSegment: d.segments[1].id,
+            quote: "export is slow",
+        });
+        // The main part is wherever the package's relationships say.
+        const moved = zip({
+            "_rels/.rels": rels("/word/main.xml"),
+            "word/main.xml": xml.replace("zorblatquux", "quokkaberry"),
+        });
+        expect((await w.upload(t.editor, t.study, moved, "b.docx")).data.media.status).toBe(
+            "transcribed",
+        );
+        expect((await w.call(t.viewer, "search", { q: "quokkaberry" })).results).toHaveLength(1);
+        // Damaged or empty packages are refused and leave nothing behind.
+        for (const bad of [
+            Buffer.concat([Buffer.from("PK\u0003\u0004"), Buffer.alloc(200)]),
+            zip({ "word/other.xml": xml }),
+        ]) {
+            const refused = await w.upload(t.editor, t.study, bad, "bad.docx");
+            expect(refused.status).toBe(400);
+            expect(refused.data.error).toMatch(/^this Word document can't be read/);
+        }
+        expect(files(join(w.dir, "files"))).toHaveLength(2);
+        expect(files(join(w.dir, "tmp"))).toEqual([]);
     });
 
     it("lets only editors and owners upload, and only into their own projects", async () => {

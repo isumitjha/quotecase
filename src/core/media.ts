@@ -21,6 +21,7 @@ import {
     roleIn,
     type Viewer,
 } from "./context.ts";
+import { docxText } from "./docx.ts";
 import { participantIn } from "./projects.ts";
 import { ftsQuery } from "./search.ts";
 import { sniff } from "./sniff.ts";
@@ -409,7 +410,14 @@ export async function uploadMedia(
                 415,
                 "only audio, video, PDF, Word, WebVTT, SubRip and plain-text files can be uploaded",
             );
-        if (kind.text !== null && size <= TEXT_PARSE_LIMIT) {
+        if (kind.text === "docx") {
+            try {
+                segments = parsePlain(docxText(temp));
+            } catch (err) {
+                if (err instanceof ApiError) throw err;
+                throw badRequest(`this Word document can't be read: ${(err as Error).message}`);
+            }
+        } else if (kind.text !== null && size <= TEXT_PARSE_LIMIT) {
             const content = await readFile(temp, "utf8");
             segments = kind.text === "plain" ? parsePlain(content) : parseCaptions(content);
         }

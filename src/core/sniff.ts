@@ -4,8 +4,8 @@
 export interface Sniffed {
     kind: "audio" | "video" | "document";
     mime: string;
-    /** Text whose words become a transcript at once: plain text, WebVTT or SubRip. */
-    text: "plain" | "vtt" | "srt" | null;
+    /** Text whose words become a transcript at once: plain text, WebVTT, SubRip or Word. */
+    text: "plain" | "vtt" | "srt" | "docx" | null;
 }
 
 const ascii = (b: Uint8Array, from: number, to: number) =>
@@ -49,7 +49,7 @@ export function sniff(head: Uint8Array, name: string): Sniffed | null {
         return {
             kind: "document",
             mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            text: null,
+            text: "docx",
         };
     if (!isUtf8Text(head)) return null;
     const start = new TextDecoder().decode(head).replace(/^﻿/, "");
