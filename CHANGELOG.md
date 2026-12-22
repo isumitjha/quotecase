@@ -8,6 +8,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 - Delete a recording's audio or video file and keep its transcript, highlights, notes and insights (`deleteMediaFile`; "Delete the file, keep the transcript" on the recording's page). Share links then show the quotes with nothing to play, and a restore from an older backup deletes the file again. Recordings say whether they still have a file (`hasFile`).
 - Erasing a participant lists the recordings, notes and insights that stay but still mention them by name, part of their name or email (`stillMentioned`), on the confirmation page and in the API's answer, so the owner can edit them.
+- Word documents (`.docx`) become transcripts when uploaded, so their text can be highlighted, cited and searched like plain text. Deleted tracked changes, field codes and repeated text-box copies are left out; a damaged document is refused.
 
 ## [0.1.0]
 

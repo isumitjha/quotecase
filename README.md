@@ -13,7 +13,7 @@ Dovetail is where many product teams keep their interviews, and since 8 November
 ## What works today
 
 - **Projects, studies and participants.** Members with roles: viewers read, editors upload, highlight and write, owners manage members and erase data.
-- **Uploads.** Audio, video, PDF, Word, plain text, WebVTT and SubRip. Uploads stream to disk (never held in memory), stop as soon as they pass the size limit, and are identified by their first bytes, not their name. Files are stored under generated names on disk or in an S3-compatible bucket. Caption files from Zoom, Teams or Meet (`.vtt`, `.srt`) and plain text become transcripts at once, speakers included.
+- **Uploads.** Audio, video, PDF, Word, plain text, WebVTT and SubRip. Uploads stream to disk (never held in memory), stop as soon as they pass the size limit, and are identified by their first bytes, not their name. Files are stored under generated names on disk or in an S3-compatible bucket. Caption files from Zoom, Teams or Meet (`.vtt`, `.srt`), plain text and Word documents (`.docx`, such as interview notes) become transcripts at once, speakers included where a paragraph starts with a name and a colon. A Word document's text is read without unpacking it to disk; deleted tracked changes and field codes are left out.
 - **Transcription.** A job queue runs one recording at a time through a local whisper.cpp binary or an OpenAI-compatible `/audio/transcriptions` endpoint. ffmpeg turns video and other formats into audio first. Jobs that were running when the server stopped run again on the next start; deleting a recording stops its job.
 - **Editable transcripts.** Correct words, speakers and times segment by segment, or rename a speaker throughout. Highlights keep quoting the same words, with your corrections, and keep their seconds.
 - **Highlights, tags, notes.** Select words in a transcript to highlight them (or type them, without JavaScript). Tags with tag groups, and notes for a project, a study or a recording.
@@ -40,7 +40,7 @@ node dist/bin.js create-user --email you@example.com --admin true --yes   # prin
 node dist/bin.js serve
 ```
 
-Add the TOTP secret to your authenticator app, sign in at <http://localhost:8080>, create a project and upload a recording. Without transcription set up, upload a meeting's `.vtt` captions or a text transcript to try highlighting and search. Sign-in links and invitations are printed to the server's log until you set `QUOTECASE_SMTP_URL`.
+Add the TOTP secret to your authenticator app, sign in at <http://localhost:8080>, create a project and upload a recording. Without transcription set up, upload a meeting's `.vtt` captions, a text transcript or a Word document to try highlighting and search. Sign-in links and invitations are printed to the server's log until you set `QUOTECASE_SMTP_URL`.
 
 With Docker, see [`compose.yaml`](compose.yaml): put the secrets in files, set the address, choose a transcription engine, `docker compose up -d`, and put a reverse proxy that serves HTTPS in front of port 8080.
 
@@ -132,7 +132,7 @@ Not imported: recordings and their timelines (re-upload recordings and highlight
 
 | Dovetail feature | quotecase |
 |---|---|
-| Upload audio, video and documents | Yes; PDF and Word are stored and played back but their text isn't searched yet |
+| Upload audio, video and documents | Yes; Word documents become searchable transcripts, PDFs are stored but their text isn't searched yet |
 | Transcripts with speakers and timestamps | Yes, with whisper.cpp or an endpoint; speakers only where the engine gives them, or from captions |
 | Highlights and tags, tag groups | Yes |
 | Insights linked to evidence | Yes, and required |
