@@ -4,6 +4,8 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - Delete a recording's audio or video file and keep its transcript, highlights, notes and insights (`deleteMediaFile`; "Delete the file, keep the transcript" on the recording's page). Share links then show the quotes with nothing to play, and a restore from an older backup deletes the file again. Recordings say whether they still have a file (`hasFile`).
