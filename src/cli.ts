@@ -450,9 +450,9 @@ export async function main(argv: string[], io: Io): Promise<number> {
                 const app = appFor(cfg, io);
                 try {
                     const again = await reapplyErasures(app.ctx);
-                    if (again.projects + again.participants + again.recordings > 0)
+                    if (again.projects + again.participants + again.recordings + again.files > 0)
                         io.out(
-                            `Erased again, as they were after this backup was made: ${again.projects} project(s), ${again.participants} participant(s), ${again.recordings} recording(s).\n`,
+                            `Erased again, as they were after this backup was made: ${again.projects} project(s), ${again.participants} participant(s), ${again.recordings} recording(s), ${again.files} recording file(s) whose transcript was kept.\n`,
                         );
                 } finally {
                     app.db.close();

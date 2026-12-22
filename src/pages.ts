@@ -292,6 +292,7 @@ export function mediaPage(c: Chrome, slug: string, d: J, t: number | null): stri
         <h1>${m.title}</h1>
         <p class="muted small">${m.kind}${m.participant ? html` · <a href="/p/${slug}/participants">${m.participant.name}</a>` : ""}${m.recordedAt ? ` · recorded ${day(m.recordedAt)}` : ""}${m.durationMs ? ` · ${clock(m.durationMs)}` : ""} · ${badge(m.status)}${m.originalName ? ` · ${m.originalName} (${sizeOf(m.size)})` : ""}</p>
         ${m.status === "failed" ? html`<p class="error">Transcription failed: ${m.error}</p>` : ""}
+        ${m.kind !== "document" && !m.hasFile ? html`<p class="muted small">The recording's file was deleted; its transcript is kept.</p>` : ""}
         ${m.status === "queued" || m.status === "transcribing" ? html`<p class="notice">Transcription is ${m.status === "queued" ? "waiting its turn" : "running"}. Reload in a while.</p>` : ""}
         <div class="split">
           <div>
@@ -341,7 +342,18 @@ export function mediaPage(c: Chrome, slug: string, d: J, t: number | null): stri
                 editor
                     ? html`<h3>Recording</h3><ul class="plain small">
               <li><a href="/p/${slug}/media/${m.id}/edit">Correct the transcript</a></li>
-              ${m.kind !== "document" && d.highlights.length === 0 ? html`<li>${opForm(c, "transcribeMedia", `/p/${slug}/media/${m.id}`, hidden("media", m.id), m.status === "stored" || m.status === "failed" ? "Transcribe" : "Transcribe again", "inline")}</li>` : ""}
+              ${m.kind !== "document" && m.hasFile && d.highlights.length === 0 ? html`<li>${opForm(c, "transcribeMedia", `/p/${slug}/media/${m.id}`, hidden("media", m.id), m.status === "stored" || m.status === "failed" ? "Transcribe" : "Transcribe again", "inline")}</li>` : ""}
+              ${
+                  m.kind !== "document" &&
+                  m.hasFile &&
+                  segs.length > 0 &&
+                  m.status !== "queued" &&
+                  m.status !== "transcribing"
+                      ? html`<li><details><summary>Delete the file, keep the transcript…</summary>
+                <p>The ${m.kind} file goes for good, from this server or its bucket. The transcript, highlights, notes and insights stay, with their times, but nothing can be played any more.</p>
+                ${opForm(c, "deleteMediaFile", `/p/${slug}/media/${m.id}`, hidden("media", m.id), "Delete the file", "inline")}</details></li>`
+                      : ""
+              }
               <li><a href="/p/${slug}/media/${m.id}/delete">Delete this recording…</a></li></ul>`
                     : ""
             }
