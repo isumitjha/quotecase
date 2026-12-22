@@ -379,6 +379,25 @@ export function editTranscriptPage(c: Chrome, slug: string, d: J): string {
     );
 }
 
+/** What an erasure keeps that still names the participant, for the owner to check. */
+function mentionList(m: J): Html | string {
+    if (!m) return "";
+    const items: [string, J[]][] = [
+        ["Recordings (title, transcript, speakers or highlights)", m.recordings],
+        ["Notes", m.notes],
+        ["Insights", m.insights],
+    ];
+    if (items.every(([, list]) => list.length === 0))
+        return html`<p>Nothing that stays mentions their name or email.</p>`;
+    return html`<p>These stay, and mention their name, part of it or their email. Check them, and edit or delete what shouldn't remain:</p>
+        <ul>${items
+            .filter(([, list]) => list.length > 0)
+            .map(
+                ([label, list]) =>
+                    html`<li>${label}: ${list.map((x: J, i: number) => html`${i ? "; " : ""}<a href="${x.link}">${x.title || `#${x.id}`}</a>`)}</li>`,
+            )}</ul>`;
+}
+
 export function deletePreviewPage(
     c: Chrome,
     title: string,
@@ -400,6 +419,7 @@ export function deletePreviewPage(
           <li>${plan.shareLinksDeleted} share link(s) with nothing left to show, and ${plan.suggestionsDeleted} model suggestion(s)</li>
         </ul>
         ${plan.insightsLosingEvidence.length ? html`<p>These insights keep other evidence but lose some; check that their text doesn't repeat what was deleted: ${plan.insightsLosingEvidence.map((i: J) => i.title).join("; ")}.</p>` : ""}
+        ${mentionList(plan.stillMentioned)}
         <p class="small">Backups made before now still hold this data. Delete or expire them too if this is an erasure request.</p></div>
         ${opForm(
             c,

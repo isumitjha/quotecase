@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createWriteStream } from "node:fs";
 import { appendFile, mkdir, readFile, unlink } from "node:fs/promises";
+import { KIND_CODE, type SearchKind } from "../db.ts";
 import { ApiError, badRequest, conflict, notFound, tooLarge } from "../errors.ts";
 import { ipKey } from "../limits.ts";
 import { cleanLine } from "../text.ts";
@@ -21,6 +22,7 @@ import {
     type Viewer,
 } from "./context.ts";
 import { participantIn } from "./projects.ts";
+import { ftsQuery } from "./search.ts";
 import { sniff } from "./sniff.ts";
 import {
     bucketLink,
@@ -636,15 +638,94 @@ export function deleteMediaFile(ctx: Ctx, v: Viewer, p: P) {
  * participant. For consent withdrawals and GDPR erasure requests.
  */
 export function deleteParticipant(ctx: Ctx, v: Viewer, p: P) {
-    const row = owned<{ id: number; project_id: number; created_at: number }>(
+    const row = owned<{
+        id: number;
+        project_id: number;
+        name: string;
+        email: string | null;
+        created_at: number;
+    }>(
         ctx,
         v,
-        "SELECT id, project_id, created_at FROM participants WHERE id = $id",
+        "SELECT id, project_id, name, email, created_at FROM participants WHERE id = $id",
         p.participant,
         "owner",
         "participant",
     );
-    return { deleted: { ...eraseParticipant(ctx, v, row, true), participant: row.id } };
+    const plan = eraseParticipant(ctx, v, row, true);
+    return {
+        deleted: {
+            ...plan,
+            participant: row.id,
+            stillMentioned: mentions(ctx, row.project_id, row),
+        },
+    };
+}
+
+/**
+ * What the erasure keeps that still names the participant: recordings whose title, transcript,
+ * speaker labels or highlights mention their full name, a part of it of three letters or more,
+ * or their email, and notes and insights that do. Run after the erasure, so the erased rows are
+ * gone; the owner decides what to edit.
+ */
+function mentions(ctx: Ctx, projectId: number, who: { name: string; email: string | null }) {
+    const names = [who.name, ...who.name.split(/[\s.,]+/).filter((part) => part.length >= 3)].map(
+        (n) => n.trim().toLowerCase(),
+    );
+    const terms = [...new Set([...names, ...(who.email ? [who.email] : [])])];
+    const q = ftsQuery(terms.map((t) => `"${t.replace(/"/g, " ")}"`).join(" "), "any");
+    const hits =
+        q === null
+            ? []
+            : ctx.db.all<{ kind: number; item: number }>(
+                  "SELECT rowid % 8 AS kind, rowid / 8 AS item FROM search WHERE search MATCH $q AND project = $p",
+                  { q, p: projectId },
+              );
+    const of = (kind: SearchKind) =>
+        JSON.stringify(hits.filter((h) => h.kind === KIND_CODE[kind]).map((h) => h.item));
+    const slug = (
+        ctx.db.get<{ slug: string }>("SELECT slug FROM projects WHERE id = $id", {
+            id: projectId,
+        }) as { slug: string }
+    ).slug;
+    const base = `${ctx.baseUrl}/p/${slug}`;
+    // Speaker labels aren't in the search index; compared here, as SQLite lowercases only ASCII.
+    const speaking = ctx.db
+        .all<{ media_id: number; speaker: string }>(
+            "SELECT DISTINCT s.media_id, s.speaker FROM segments s JOIN media m ON m.id = s.media_id WHERE m.project_id = $p",
+            { p: projectId },
+        )
+        .filter((s) => names.includes(s.speaker.trim().toLowerCase()))
+        .map((s) => s.media_id);
+    const recordings = ctx.db.all<{ id: number; title: string }>(
+        `SELECT id, title FROM media WHERE project_id = $p AND (
+            id IN (SELECT value FROM json_each($media))
+            OR id IN (SELECT media_id FROM segments WHERE id IN (SELECT value FROM json_each($segments)))
+            OR id IN (SELECT media_id FROM highlights WHERE id IN (SELECT value FROM json_each($highlights))))
+         ORDER BY id`,
+        {
+            p: projectId,
+            media: JSON.stringify([
+                ...hits.filter((h) => h.kind === KIND_CODE.media).map((h) => h.item),
+                ...speaking,
+            ]),
+            segments: of("segment"),
+            highlights: of("highlight"),
+        },
+    );
+    const titled = (table: "notes" | "insights", kind: SearchKind) =>
+        ctx.db.all<{ id: number; title: string }>(
+            `SELECT id, title FROM ${table} WHERE id IN (SELECT value FROM json_each($ids)) ORDER BY id`,
+            { ids: of(kind) },
+        );
+    return {
+        recordings: recordings.map((r) => ({ ...r, link: `${base}/media/${r.id}` })),
+        notes: titled("notes", "note").map((n) => ({ ...n, link: `${base}/notes#n${n.id}` })),
+        insights: titled("insights", "insight").map((i) => ({
+            ...i,
+            link: `${base}/insights/${i.id}`,
+        })),
+    };
 }
 
 function eraseParticipant(
