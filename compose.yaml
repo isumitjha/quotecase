@@ -1,0 +1,54 @@
+# Self-hosting quotecase with Docker Compose.
+#
+# 1. Put each secret in its own file next to this one (readable by user ID 1000):
+#      smtp-url.txt        smtps://user:password@smtp.example.com:465 (for sign-in links)
+#      transcribe-key.txt  only if you transcribe through an API endpoint
+# 2. Set QUOTECASE_BASE_URL below to the address your team will use.
+# 3. Choose a transcription engine (one of the two blocks below), then:
+#      docker compose up -d
+#      docker compose exec quotecase node dist/bin.js create-user --email you@example.com --admin true --yes
+#
+# Put a reverse proxy that serves HTTPS in front of port 8080, and let it accept uploads as
+# large as QUOTECASE_MAX_UPLOAD_MB (nginx: client_max_body_size; also raise its timeouts).
+services:
+  quotecase:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      QUOTECASE_BASE_URL: https://research.example.com
+      QUOTECASE_NAME: "Example Research"
+      QUOTECASE_MAIL_FROM: "Example Research <research@example.com>"
+      QUOTECASE_SMTP_URL_FILE: /run/secrets/smtp-url
+      QUOTECASE_MAX_UPLOAD_MB: "4096"
+      # The reverse proxy sets X-Forwarded-For; without this everyone shares its address and
+      # its rate limits.
+      QUOTECASE_TRUST_PROXY: "1"
+      # Local transcription with whisper.cpp: put whisper-cli and a model in ./whisper.
+      QUOTECASE_TRANSCRIBE: whisper
+      QUOTECASE_WHISPER_BIN: /opt/whisper/whisper-cli
+      QUOTECASE_WHISPER_MODEL: /opt/whisper/ggml-base.en.bin
+      # Or an OpenAI-compatible endpoint instead (recordings then leave your server):
+      # QUOTECASE_TRANSCRIBE: api
+      # QUOTECASE_TRANSCRIBE_URL: https://api.openai.com/v1
+      # QUOTECASE_TRANSCRIBE_API_KEY_FILE: /run/secrets/transcribe-key
+    secrets:
+      - smtp-url
+    volumes:
+      - quotecase-data:/data
+      - ./whisper:/opt/whisper:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+secrets:
+  smtp-url:
+    file: ./smtp-url.txt
+
+volumes:
+  quotecase-data:

@@ -1,0 +1,445 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { openApp } from "../src/app.ts";
+import { backup, restore } from "../src/backup.ts";
+import { reapplyErasures } from "../src/core/media.ts";
+import { Db } from "../src/db.ts";
+import { OPERATOR, transcribed, wav, world } from "./helpers.ts";
+
+const files = (dir: string): string[] =>
+    existsSync(dir)
+        ? readdirSync(dir, { recursive: true, withFileTypes: true })
+              .filter((e) => e.isFile())
+              .map((e) => join(e.parentPath, e.name))
+        : [];
+
+describe("uploads", () => {
+    it("stores a recording under a generated name, owner-readable only, and queues transcription", async () => {
+        const w = world();
+        const t = await w.project("onb");
+        const name = "$(touch pwned); rm -rf ~ -oj --model=x.wav";
+        const r = await w.upload(t.editor, t.study, wav(5000), name);
+        expect(r.status).toBe(201);
+        expect(r.data.media).toMatchObject({
+            kind: "audio",
+            mime: "audio/wav",
+            size: 5000,
+            status: "queued",
+            originalName: name,
+        });
+        const stored = files(join(w.dir, "files"));
+        expect(stored).toHaveLength(1);
+        expect(stored[0]).toMatch(/files\/media\/\d+\/[A-Za-z0-9_-]{32}$/);
+        expect(statSync(stored[0] as string).mode & 0o077).toBe(0);
+        expect(files(join(w.dir, "tmp"))).toEqual([]);
+        expect(r.data.media.sha256).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it("refuses files over the limit, by declared length and while streaming, leaving nothing behind", async () => {
+        const w = world({ maxUploadBytes: 10_000 });
+        const t = await w.project("lim");
+        const big = await w.upload(t.editor, t.study, wav(10_001), "big.wav");
+        expect(big.status).toBe(413);
+        // A body that lies about its length is stopped once it passes the limit.
+        const chunks = (async function* () {
+            for (let i = 0; i < 30; i++) yield wav(1000);
+        })();
+        const lying = await w.app.api.upload(
+            t.editor,
+            "ip",
+            { study: String(t.study), name: "x.wav" },
+            chunks,
+            100,
+        );
+        expect(lying.status).toBe(413);
+        expect(files(join(w.dir, "files"))).toEqual([]);
+        expect(files(join(w.dir, "tmp"))).toEqual([]);
+        expect(w.app.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM media")?.n).toBe(0);
+    });
+
+    it("identifies files by their bytes and refuses what isn't media or a document", async () => {
+        const w = world();
+        const t = await w.project("kind");
+        const exe = Buffer.concat([
+            Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0]),
+            Buffer.alloc(100),
+        ]);
+        expect((await w.upload(t.editor, t.study, exe, "talk.mp3")).status).toBe(415);
+        expect((await w.upload(t.editor, t.study, Buffer.alloc(0), "empty.wav")).status).toBe(400);
+        const html = await w.upload(
+            t.editor,
+            t.study,
+            Buffer.from("<script>alert(1)</script>"),
+            "page.html",
+        );
+        expect(html.data.media).toMatchObject({ kind: "document", mime: "text/plain" });
+        const vtt = Buffer.from(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n<v Ana>The export never finishes.\n\n00:00:04.000 --> 00:00:06.500\nBen: Same for me.\n",
+        );
+        const captions = await w.upload(t.editor, t.study, vtt, "zoom.vtt");
+        expect(captions.data.media).toMatchObject({
+            kind: "document",
+            mime: "text/vtt",
+            status: "transcribed",
+            durationMs: 6500,
+        });
+        const d = await w.call(t.viewer, "getMedia", { media: captions.data.media.id });
+        expect(d.segments).toEqual([
+            expect.objectContaining({
+                startMs: 1000,
+                endMs: 4000,
+                speaker: "Ana",
+                text: "The export never finishes.",
+            }),
+            expect.objectContaining({
+                startMs: 4000,
+                endMs: 6500,
+                speaker: "Ben",
+                text: "Same for me.",
+            }),
+        ]);
+    });
+
+    it("lets only editors and owners upload, and only into their own projects", async () => {
+        const w = world();
+        const a = await w.project("a");
+        const b = await w.project("b");
+        expect((await w.upload(a.viewer, a.study, wav(), "x.wav")).status).toBe(403);
+        expect((await w.upload(a.outsider, a.study, wav(), "x.wav")).status).toBe(404);
+        expect((await w.upload(a.editor, b.study, wav(), "x.wav")).status).toBe(404);
+        const p = await w.call(b.editor, "createParticipant", { project: "b", name: "Bea" });
+        expect(
+            (
+                await w.upload(a.editor, a.study, wav(), "x.wav", {
+                    participant: String(p.participant.id),
+                })
+            ).status,
+        ).toBe(400);
+    });
+
+    it("streams into an S3 bucket with a signed PUT and plays through a short presigned link", async () => {
+        const requests: { method: string; url: string; headers: Headers; size: number }[] = [];
+        const fetchFn = async (url: string | URL, init: RequestInit = {}) => {
+            const body = init.body instanceof Blob ? init.body.size : 0;
+            requests.push({
+                method: init.method ?? "GET",
+                url: String(url),
+                headers: new Headers(init.headers),
+                size: body,
+            });
+            return new Response(null, { status: init.method === "DELETE" ? 204 : 200 });
+        };
+        const w = world({ s3: true, fetch: fetchFn, engine: false });
+        const t = await w.project("s3");
+        const r = await w.upload(t.editor, t.study, wav(3000), "call.wav");
+        expect(r.status).toBe(201);
+        expect(files(join(w.dir, "files"))).toEqual([]);
+        const put = requests.find((q) => q.method === "PUT");
+        expect(put?.url).toMatch(
+            /^https:\/\/s3\.example\.com\/rec\/media\/\d+\/[A-Za-z0-9_-]{32}$/,
+        );
+        expect(put?.size).toBe(3000);
+        expect(put?.headers.get("authorization")).toMatch(
+            /^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d{8}\/eu-west-1\/s3\/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/,
+        );
+        const url = new URL(r.data.media.playbackUrl);
+        const res = await w.app.web.handle(
+            new Request(url, {
+                headers: {
+                    authorization: `Bearer ${w.app.ctx.auth.createApiToken(t.ids.editor, "t").token}`,
+                },
+            }),
+            "ip",
+        );
+        expect(res.status).toBe(302);
+        const to = new URL(res.headers.get("location") as string);
+        expect(to.origin).toBe("https://s3.example.com");
+        expect(to.searchParams.get("X-Amz-Expires")).toBe("300");
+        expect(to.searchParams.get("response-content-type")).toBe("audio/wav");
+        expect(res.headers.get("content-security-policy")).toContain(
+            "media-src 'self' https://s3.example.com",
+        );
+        await w.call(t.editor, "deleteMedia", { media: r.data.media.id });
+        expect(requests.filter((q) => q.method === "DELETE")).toHaveLength(1);
+        expect(w.app.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM file_removals")?.n).toBe(0);
+    });
+});
+
+describe("signed playback links", () => {
+    async function setup() {
+        const w = world();
+        const t = await w.project("play");
+        const other = await w.project("other");
+        const r = await w.upload(t.editor, t.study, wav(4000), "a.wav");
+        const token = (id: number) => w.app.ctx.auth.createApiToken(id, "t").token;
+        const fetchAs = (url: string, who: number | null, headers: Record<string, string> = {}) =>
+            w.app.web.handle(
+                new Request(url, {
+                    headers: {
+                        ...(who === null ? {} : { authorization: `Bearer ${token(who)}` }),
+                        ...headers,
+                    },
+                }),
+                "ip",
+            );
+        return { w, t, other, id: r.data.media.id as number, fetchAs };
+    }
+
+    it("serves the file with byte ranges to the member the link was made for", async () => {
+        const { w, t, id, fetchAs } = await setup();
+        const d = await w.call(t.viewer, "getMedia", { media: id });
+        const res = await fetchAs(d.media.playbackUrl, t.ids.viewer, { range: "bytes=0-99" });
+        expect(res.status).toBe(206);
+        expect(res.headers.get("content-range")).toBe("bytes 0-99/4000");
+        expect(res.headers.get("content-type")).toBe("audio/wav");
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect((await res.arrayBuffer()).byteLength).toBe(100);
+        const all = await fetchAs(d.media.playbackUrl, t.ids.viewer);
+        expect(all.status).toBe(200);
+        expect(
+            Buffer.from(await all.arrayBuffer())
+                .subarray(0, 4)
+                .toString(),
+        ).toBe("RIFF");
+        expect(
+            (await fetchAs(d.media.playbackUrl, t.ids.viewer, { range: "bytes=5000-" })).status,
+        ).toBe(416);
+    });
+
+    it("serves documents as downloads, never inline", async () => {
+        const { w, t, fetchAs } = await setup();
+        const doc = await w.upload(
+            t.editor,
+            t.study,
+            Buffer.from("<html><script>alert(1)</script>"),
+            "notes.html",
+        );
+        const url = (await w.call(t.viewer, "getMedia", { media: doc.data.media.id })).media
+            .playbackUrl;
+        const res = await fetchAs(url, t.ids.viewer);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toBe("text/plain");
+        expect(res.headers.get("content-disposition")).toMatch(
+            /^attachment; filename="notes.html"/,
+        );
+    });
+
+    it("refuses other people, signed-out requests, tampering, expiry and removed members", async () => {
+        const { w, t, other, id, fetchAs } = await setup();
+        const url = (await w.call(t.viewer, "getMedia", { media: id })).media.playbackUrl as string;
+        expect((await fetchAs(url, null)).status).toBe(401);
+        expect((await fetchAs(url, t.ids.editor)).status).toBe(403);
+        expect((await fetchAs(url, other.ids.owner)).status).toBe(403);
+        expect(
+            (await fetchAs(url.replace(`/media/${id}/`, `/media/${id + 1}/`), t.ids.viewer)).status,
+        ).toBe(403);
+        const forged = new URL(url);
+        forged.searchParams.set("e", String(Number(forged.searchParams.get("e")) + 3600));
+        expect((await fetchAs(forged.href, t.ids.viewer)).status).toBe(403);
+        // An outsider can't get a link at all.
+        await w.call(other.owner, "getMedia", { media: id }, 404);
+        w.clock.t += 61 * 60_000;
+        expect((await fetchAs(url, t.ids.viewer)).status).toBe(410);
+        w.clock.t -= 61 * 60_000;
+        await w.call(t.owner, "removeMember", { project: "play", user: t.ids.viewer });
+        expect((await fetchAs(url, t.ids.viewer)).status).toBe(404);
+    });
+});
+
+describe("deletion", () => {
+    it("removes the file, transcript, highlights, notes, jobs, insights left without evidence and every search entry", async () => {
+        const w = world();
+        const t = await w.project("gdpr");
+        w.engine.segments = [
+            {
+                startMs: 0,
+                endMs: 5000,
+                speaker: "Ana",
+                text: "My employer zorblatquux makes onboarding painful.",
+            },
+            { startMs: 5000, endMs: 9000, speaker: "Ana", text: "Call me on the main line." },
+        ];
+        const keep = await transcribed(w, t.editor, t.study);
+        w.engine.segments = [
+            { startMs: 0, endMs: 3000, speaker: "Bo", text: "Onboarding was fine for me." },
+        ];
+        const other = await transcribed(w, t.editor, t.study);
+        void other;
+        const m = keep;
+        const seg = m.segments[0].id;
+        const h = await w.call(t.editor, "createHighlight", {
+            media: m.media.id,
+            startSegment: seg,
+            quote: "zorblatquux makes onboarding painful",
+            tags: "onboarding",
+        });
+        const h2 = await w.call(t.editor, "createHighlight", {
+            media: other.media.id,
+            startSegment: other.segments[0].id,
+            quote: "Onboarding was fine",
+        });
+        const lonely = await w.call(t.editor, "createInsight", {
+            project: "gdpr",
+            title: "zorblatquux hurts",
+            highlights: String(h.highlight.id),
+        });
+        const mixed = await w.call(t.editor, "createInsight", {
+            project: "gdpr",
+            title: "Onboarding is mixed",
+            highlights: `${h.highlight.id},${h2.highlight.id}`,
+        });
+        await w.call(t.editor, "createNote", {
+            project: "gdpr",
+            media: m.media.id,
+            title: "Call notes",
+            body: "zorblatquux again",
+        });
+        await w.call(t.editor, "createShare", {
+            project: "gdpr",
+            highlights: String(h.highlight.id),
+        });
+        expect(
+            (await w.call(t.viewer, "search", { q: "zorblatquux" })).results.length,
+        ).toBeGreaterThan(0);
+
+        const preview = await w.call(t.editor, "deleteMedia", { media: m.media.id, dryRun: true });
+        expect(preview.result.deleted).toMatchObject({
+            recordings: 1,
+            files: 1,
+            segments: 2,
+            highlights: 1,
+            notes: 1,
+            insightsDeleted: [{ id: lonely.insight.id, title: "zorblatquux hurts" }],
+            insightsLosingEvidence: [
+                { id: mixed.insight.id, title: "Onboarding is mixed", citationsLeft: 1 },
+            ],
+            shareLinksDeleted: 1,
+        });
+        expect(
+            (await w.call(t.viewer, "search", { q: "zorblatquux" })).results.length,
+        ).toBeGreaterThan(0);
+
+        await w.call(t.editor, "deleteMedia", { media: m.media.id });
+        expect(files(join(w.dir, "files"))).toHaveLength(1);
+        expect((await w.call(t.viewer, "search", { q: "zorblatquux" })).results).toEqual([]);
+        expect(
+            (
+                await w.call(t.viewer, "getInsight", { insight: mixed.insight.id })
+            ).insight.evidence.map((e: { id: number }) => e.id),
+        ).toEqual([h2.highlight.id]);
+        await w.call(t.viewer, "getInsight", { insight: lonely.insight.id }, 404);
+        for (const table of [
+            "segments",
+            "highlights",
+            "notes",
+            "jobs",
+            "shares",
+            "share_items",
+            "suggestions",
+            "file_removals",
+        ]) {
+            const leftover = w.app.db
+                .all(`SELECT * FROM ${table}`)
+                .filter(
+                    (r) =>
+                        JSON.stringify(r).includes("zorblatquux") ||
+                        (table === "jobs" && (r as { media_id: number }).media_id === m.media.id),
+                );
+            expect(leftover, table).toEqual([]);
+        }
+        // Not even in the database file's free pages or the search index's segments.
+        w.app.db.checkpoint();
+        expect(readFileSync(join(w.dir, "quotecase.db")).includes("zorblatquux")).toBe(false);
+        expect(statSync(join(w.dir, "quotecase.db-wal")).size).toBe(0);
+        // The audit log says what happened without repeating any of it.
+        const audit = w.app.db.all<{ action: string; detail: string; subject: string }>(
+            "SELECT * FROM audit WHERE action = 'media.delete'",
+        );
+        expect(audit).toHaveLength(1);
+        expect(JSON.stringify(audit)).not.toMatch(/zorblatquux|interview|Ana/);
+    });
+
+    it("erases a participant everywhere, and erases again after restoring an older backup", async () => {
+        const w = world();
+        const t = await w.project("erase");
+        const gone = await w.project("gone");
+        const ana = await w.call(t.editor, "createParticipant", {
+            project: "erase",
+            name: "Ana Lima",
+            email: "ana@example.org",
+        });
+        const bo = await w.call(t.editor, "createParticipant", { project: "erase", name: "Bo" });
+        w.engine.segments = [
+            { startMs: 0, endMs: 2000, speaker: "Ana", text: "quokkaberry is what I call it." },
+        ];
+        await transcribed(w, t.editor, t.study, { participant: String(ana.participant.id) });
+        await transcribed(w, t.editor, t.study, { participant: String(ana.participant.id) });
+        w.engine.segments = [
+            { startMs: 0, endMs: 2000, speaker: "Bo", text: "I keep my data here." },
+        ];
+        const kept = await transcribed(w, t.editor, t.study, {
+            participant: String(bo.participant.id),
+        });
+        await transcribed(w, gone.editor, gone.study);
+        const older = join(w.dir, "older.db");
+        backup(w.app.db, older);
+
+        await w.call(t.editor, "deleteParticipant", { participant: ana.participant.id }, 403);
+        const r = await w.call(t.owner, "deleteParticipant", { participant: ana.participant.id });
+        expect(r.deleted.recordings).toBe(2);
+        await w.call(gone.owner, "deleteProject", { project: "gone" });
+        expect(w.app.db.all("SELECT name FROM participants")).toEqual([{ name: "Bo" }]);
+        expect((await w.call(t.owner, "search", { q: "quokkaberry" })).results).toEqual([]);
+        expect(files(join(w.dir, "files"))).toHaveLength(1);
+        expect(readFileSync(join(w.dir, "erasures.jsonl"), "utf8")).not.toMatch(
+            /Ana|quokkaberry|gone/,
+        );
+
+        // Restore the backup made before the erasure: it brings everything back...
+        const dbPath = join(w.dir, "quotecase.db");
+        w.app.db.close();
+        restore(dbPath, older, w.clock.t, (path) => new Db(path));
+        const app = openApp({
+            dbPath,
+            baseUrl: "https://research.example.com",
+            settings: {
+                filesDir: join(w.dir, "files"),
+                tmpDir: join(w.dir, "tmp"),
+                erasureLog: join(w.dir, "erasures.jsonl"),
+            },
+            now: () => w.clock.t,
+        });
+        expect(app.db.all("SELECT name FROM participants ORDER BY name")).toEqual([
+            { name: "Ana Lima" },
+            { name: "Bo" },
+        ]);
+        expect(app.db.get("SELECT 1 FROM projects WHERE slug = 'gone'")).toBeDefined();
+        // ...until the erasures are applied again, which leaves everything else alone.
+        expect(await reapplyErasures(app.ctx)).toEqual({
+            projects: 1,
+            participants: 1,
+            recordings: 3,
+        });
+        expect(app.db.all("SELECT name FROM participants")).toEqual([{ name: "Bo" }]);
+        expect(app.db.all("SELECT slug FROM projects")).toEqual([{ slug: "erase" }]);
+        expect(app.db.all("SELECT id FROM media")).toEqual([{ id: kept.media.id }]);
+        expect(app.db.get("SELECT 1 FROM search WHERE search MATCH 'quokkaberry'")).toBeUndefined();
+        expect(await reapplyErasures(app.ctx)).toEqual({
+            projects: 0,
+            participants: 0,
+            recordings: 0,
+        });
+        app.db.close();
+    });
+});
+
+describe("operator", () => {
+    it("can delete as the CLI on the server", async () => {
+        const w = world();
+        const t = await w.project("op");
+        const r = await w.upload(t.editor, t.study, wav(), "x.wav");
+        await w.call(OPERATOR, "deleteMedia", { media: r.data.media.id });
+        expect(files(join(w.dir, "files"))).toEqual([]);
+    });
+});

@@ -1,0 +1,5 @@
+{"id":"hl_01","text":"the CSV export is so slow that I gave up on it","note_id":"note_01HV3K8M2Q","tags":[{"id":"tag_01","title":"Export"}],"created_at":"2026-03-02T11:00:00Z"}
+{"id":"hl_02","text":"I copy tables by hand every Friday","note":{"id":"note_01HV3K8M2Q"},"tags":["tag_02"],"start_time":95.5,"end_time":101}
+{"id":"hl_03","content":"I could not tell which plan has SSO","noteId":"note_01HV3K9X7T","tags":["Pricing"]}
+{"id":"hl_04","text":"A quote that is not in the note text","note_id":"note_01HV3K9X7T"}
+not json at all
