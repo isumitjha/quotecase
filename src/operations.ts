@@ -234,7 +234,7 @@ export const OPERATIONS = [
         "Erase a participant and every recording of theirs with everything made from it (owners)",
         "user",
         [ID("participant", "Participant")],
-        "Deleted",
+        "ParticipantErased",
         { people: true },
     ),
 

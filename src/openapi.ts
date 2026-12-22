@@ -156,6 +156,7 @@ const PLAN = obj({
     shareLinksDeleted: int,
     suggestionsDeleted: int,
 });
+const MENTION = arr(obj({ id: int, title: str, link: str }));
 
 const SCHEMAS: Record<string, Schema> = {
     Error: obj({ error: str }),
@@ -245,6 +246,17 @@ const SCHEMAS: Record<string, Schema> = {
     Accepted: obj({ accepted: int }, ["accepted"]),
     Dismissed: obj({ dismissed: int }),
     Deleted: obj({ deleted: PLAN }),
+    ParticipantErased: obj({
+        deleted: obj({
+            ...(PLAN.properties as Record<string, Schema>),
+            participant: int,
+            stillMentioned: {
+                ...obj({ recordings: MENTION, notes: MENTION, insights: MENTION }),
+                description:
+                    "Kept, but still naming the participant: check and edit them (not in the audit log)",
+            },
+        }),
+    }),
     Removed: obj({ removed: int }),
     Sent: obj({ sent: bool, message: str }),
     TotpSecret: obj({ totpSecret: str, otpauth: str }),

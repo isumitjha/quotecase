@@ -1651,7 +1651,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/Deleted"
+                                    "$ref": "#/components/schemas/ParticipantErased"
                                 }
                             }
                         }
@@ -9806,6 +9806,148 @@
                             "insightsLosingEvidence",
                             "shareLinksDeleted",
                             "suggestionsDeleted"
+                        ]
+                    }
+                },
+                "required": ["deleted"]
+            },
+            "ParticipantErased": {
+                "type": "object",
+                "properties": {
+                    "deleted": {
+                        "type": "object",
+                        "properties": {
+                            "recordings": {
+                                "type": "integer"
+                            },
+                            "files": {
+                                "type": "integer"
+                            },
+                            "segments": {
+                                "type": "integer"
+                            },
+                            "highlights": {
+                                "type": "integer"
+                            },
+                            "notes": {
+                                "type": "integer"
+                            },
+                            "insightsDeleted": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {
+                                            "type": "integer"
+                                        },
+                                        "title": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "required": ["id", "title"]
+                                }
+                            },
+                            "insightsLosingEvidence": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {
+                                            "type": "integer"
+                                        },
+                                        "title": {
+                                            "type": "string"
+                                        },
+                                        "citationsLeft": {
+                                            "type": "integer"
+                                        }
+                                    },
+                                    "required": ["id", "title", "citationsLeft"]
+                                }
+                            },
+                            "shareLinksDeleted": {
+                                "type": "integer"
+                            },
+                            "suggestionsDeleted": {
+                                "type": "integer"
+                            },
+                            "participant": {
+                                "type": "integer"
+                            },
+                            "stillMentioned": {
+                                "type": "object",
+                                "properties": {
+                                    "recordings": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {
+                                                    "type": "integer"
+                                                },
+                                                "title": {
+                                                    "type": "string"
+                                                },
+                                                "link": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": ["id", "title", "link"]
+                                        }
+                                    },
+                                    "notes": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {
+                                                    "type": "integer"
+                                                },
+                                                "title": {
+                                                    "type": "string"
+                                                },
+                                                "link": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": ["id", "title", "link"]
+                                        }
+                                    },
+                                    "insights": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {
+                                                    "type": "integer"
+                                                },
+                                                "title": {
+                                                    "type": "string"
+                                                },
+                                                "link": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": ["id", "title", "link"]
+                                        }
+                                    }
+                                },
+                                "required": ["recordings", "notes", "insights"],
+                                "description": "Kept, but still naming the participant: check and edit them (not in the audit log)"
+                            }
+                        },
+                        "required": [
+                            "recordings",
+                            "files",
+                            "segments",
+                            "highlights",
+                            "notes",
+                            "insightsDeleted",
+                            "insightsLosingEvidence",
+                            "shareLinksDeleted",
+                            "suggestionsDeleted",
+                            "participant",
+                            "stillMentioned"
                         ]
                     }
                 },

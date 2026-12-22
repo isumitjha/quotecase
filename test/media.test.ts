@@ -5,7 +5,7 @@ import { openApp } from "../src/app.ts";
 import { backup, restore } from "../src/backup.ts";
 import { reapplyErasures } from "../src/core/media.ts";
 import { Db } from "../src/db.ts";
-import { browser, OPERATOR, transcribed, wav, world } from "./helpers.ts";
+import { type Answer, browser, OPERATOR, transcribed, wav, world } from "./helpers.ts";
 
 const files = (dir: string): string[] =>
     existsSync(dir)
@@ -433,6 +433,126 @@ describe("deletion", () => {
             files: 0,
         });
         app.db.close();
+    });
+});
+
+describe("erasing a participant", () => {
+    it("lists what stays but still names them, without touching it", async () => {
+        // Accents and case are ignored: "Lima" in a note and "ANA LÎMA" as a speaker both count.
+        const w = world();
+        const t = await w.project("names");
+        const ana = await w.call(t.editor, "createParticipant", {
+            project: "names",
+            name: "Ana Lîma",
+            email: "ana@example.org",
+        });
+        const bo = await w.call(t.editor, "createParticipant", { project: "names", name: "Bo" });
+        const record = async (who: number, title: string, lines: [string, string][]) => {
+            w.engine.segments = lines.map(([speaker, text], i) => ({
+                startMs: i * 1000,
+                endMs: i * 1000 + 1000,
+                speaker,
+                text,
+            }));
+            return transcribed(w, t.editor, t.study, { participant: String(who), title });
+        };
+        const own = await record(ana.participant.id, "Interview 1", [
+            ["Ana", "quokkaberry is my word."],
+        ]);
+        const group = await record(bo.participant.id, "Group call", [
+            ["ANA LÎMA", "I joined this one too."],
+            ["Bo", "Same here."],
+        ]);
+        const later = await record(bo.participant.id, "Follow-up", [["Bo", "Exports are slow."]]);
+        const clean = await record(bo.participant.id, "Clean", [["Bo", "Nothing about anyone."]]);
+        const highlight = async (m: Answer, note = "") =>
+            (
+                await w.call(t.editor, "createHighlight", {
+                    media: m.media.id,
+                    startSegment: m.segments[0].id,
+                    quote: m.segments[0].text,
+                    note,
+                })
+            ).highlight.id;
+        const hOwn = await highlight(own);
+        const hLater = await highlight(later, "Ana disagreed");
+        const hClean = await highlight(clean);
+        await w.call(t.editor, "createInsight", {
+            project: "names",
+            title: "Ana is unhappy",
+            highlights: String(hOwn),
+        });
+        const kept = await w.call(t.editor, "createInsight", {
+            project: "names",
+            title: "Ana Lima wants faster exports",
+            highlights: `${hOwn},${hLater}`,
+        });
+        await w.call(t.editor, "createInsight", {
+            project: "names",
+            title: "Nobody",
+            highlights: String(hClean),
+        });
+        const note = await w.call(t.editor, "createNote", {
+            project: "names",
+            title: "Recruiting",
+            body: "Ask Lima about pricing; write to ana@example.org.",
+        });
+        await w.call(t.editor, "createNote", {
+            project: "names",
+            title: "Other",
+            body: "Nothing.",
+        });
+
+        const link = (path: string) => `https://research.example.com/p/names/${path}`;
+        const expected = {
+            recordings: [
+                { id: group.media.id, title: "Group call", link: link(`media/${group.media.id}`) },
+                { id: later.media.id, title: "Follow-up", link: link(`media/${later.media.id}`) },
+            ],
+            notes: [
+                { id: note.note.id, title: "Recruiting", link: link(`notes#n${note.note.id}`) },
+            ],
+            insights: [
+                {
+                    id: kept.insight.id,
+                    title: "Ana Lima wants faster exports",
+                    link: link(`insights/${kept.insight.id}`),
+                },
+            ],
+        };
+        const dry = await w.call(t.owner, "deleteParticipant", {
+            participant: ana.participant.id,
+            dryRun: true,
+        });
+        expect(dry.result.deleted.stillMentioned).toEqual(expected);
+        const page = browser(w, t.ids.owner);
+        const html = await (
+            await page.get(`/p/names/participants/${ana.participant.id}/delete`)
+        ).text();
+        expect(html).toContain("These stay, and mention their name, part of it or their email.");
+        expect(html).toContain(`<a href="${link(`media/${group.media.id}`)}">Group call</a>`);
+
+        const r = await w.call(t.owner, "deleteParticipant", { participant: ana.participant.id });
+        expect(r.deleted.stillMentioned).toEqual(expected);
+        // Listed, not changed: the owner decides.
+        expect((await w.call(t.viewer, "listNotes", { project: "names" })).notes).toHaveLength(2);
+        expect(
+            JSON.stringify(
+                w.app.db.all(
+                    "SELECT detail, subject FROM audit WHERE action = 'participant.erase'",
+                ),
+            ),
+        ).not.toMatch(/Lima|Group call|Recruiting/);
+        // With nothing left that names them, the page says so.
+        const empty = await w.call(t.owner, "deleteParticipant", {
+            participant: bo.participant.id,
+            dryRun: true,
+        });
+        expect(empty.result.deleted.stillMentioned).toEqual({
+            recordings: [],
+            notes: [],
+            insights: [],
+        });
     });
 });
 
