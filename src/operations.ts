@@ -307,6 +307,16 @@ export const OPERATIONS = [
         { people: true },
     ),
     op(
+        "deleteMediaFile",
+        "DELETE",
+        "/api/media/{media}/file",
+        "Delete a recording's audio or video file and keep its transcript, highlights and notes",
+        "user",
+        [ID("media", "Recording")],
+        "MediaResult",
+        { people: true },
+    ),
+    op(
         "transcribeMedia",
         "POST",
         "/api/media/{media}/transcribe",

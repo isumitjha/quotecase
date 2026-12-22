@@ -50,6 +50,7 @@ const HANDLERS: Record<Exclude<OpName, "health" | "uploadMedia" | AsyncName>, Ha
     getMedia: media.getMedia,
     updateMedia: media.updateMedia,
     deleteMedia: media.deleteMedia,
+    deleteMediaFile: media.deleteMediaFile,
     transcribeMedia: media.transcribeMedia,
     updateSegment: transcripts.updateSegment,
     renameSpeaker: transcripts.renameSpeaker,

@@ -59,6 +59,10 @@ const MEDIA = obj({
     createdAt: time,
     link: str,
     job: nullable(obj({ status: str, error: nullable(str), attempts: int, engine: str })),
+    hasFile: {
+        ...bool,
+        description: "False once the file is deleted and only the transcript is kept",
+    },
     playbackUrl: {
         ...nullable(str),
         description: "Works only for you, signed in, for a few minutes",

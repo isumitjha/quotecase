@@ -2351,6 +2351,114 @@
                 }
             }
         },
+        "/api/media/{media}/file": {
+            "delete": {
+                "operationId": "deleteMediaFile",
+                "summary": "Delete a recording's audio or video file and keep its transcript, highlights and notes",
+                "tags": ["media"],
+                "parameters": [
+                    {
+                        "name": "media",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "description": "Recording ID",
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "dryRun",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "boolean",
+                            "description": "Validate and show the result without changing anything"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Done",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/MediaResult"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid parameters",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Not allowed (role, CSRF or origin)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not found, or not in a project you belong to",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflicts with the current state",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "bearer": []
+                    },
+                    {
+                        "session": []
+                    }
+                ]
+            }
+        },
         "/api/media/{media}/transcribe": {
             "post": {
                 "operationId": "transcribeMedia",
@@ -8121,6 +8229,10 @@
                                     "required": ["status", "error", "attempts", "engine"],
                                     "nullable": true
                                 },
+                                "hasFile": {
+                                    "type": "boolean",
+                                    "description": "False once the file is deleted and only the transcript is kept"
+                                },
                                 "playbackUrl": {
                                     "type": "string",
                                     "nullable": true,
@@ -8147,6 +8259,7 @@
                                 "createdAt",
                                 "link",
                                 "job",
+                                "hasFile",
                                 "playbackUrl"
                             ]
                         }
@@ -8271,6 +8384,10 @@
                                 "required": ["status", "error", "attempts", "engine"],
                                 "nullable": true
                             },
+                            "hasFile": {
+                                "type": "boolean",
+                                "description": "False once the file is deleted and only the transcript is kept"
+                            },
                             "playbackUrl": {
                                 "type": "string",
                                 "nullable": true,
@@ -8297,6 +8414,7 @@
                             "createdAt",
                             "link",
                             "job",
+                            "hasFile",
                             "playbackUrl"
                         ]
                     }
@@ -8420,6 +8538,10 @@
                                 "required": ["status", "error", "attempts", "engine"],
                                 "nullable": true
                             },
+                            "hasFile": {
+                                "type": "boolean",
+                                "description": "False once the file is deleted and only the transcript is kept"
+                            },
                             "playbackUrl": {
                                 "type": "string",
                                 "nullable": true,
@@ -8446,6 +8568,7 @@
                             "createdAt",
                             "link",
                             "job",
+                            "hasFile",
                             "playbackUrl"
                         ]
                     },

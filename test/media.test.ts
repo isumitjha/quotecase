@@ -5,7 +5,7 @@ import { openApp } from "../src/app.ts";
 import { backup, restore } from "../src/backup.ts";
 import { reapplyErasures } from "../src/core/media.ts";
 import { Db } from "../src/db.ts";
-import { OPERATOR, transcribed, wav, world } from "./helpers.ts";
+import { browser, OPERATOR, transcribed, wav, world } from "./helpers.ts";
 
 const files = (dir: string): string[] =>
     existsSync(dir)
@@ -420,6 +420,7 @@ describe("deletion", () => {
             projects: 1,
             participants: 1,
             recordings: 3,
+            files: 0,
         });
         expect(app.db.all("SELECT name FROM participants")).toEqual([{ name: "Bo" }]);
         expect(app.db.all("SELECT slug FROM projects")).toEqual([{ slug: "erase" }]);
@@ -429,8 +430,139 @@ describe("deletion", () => {
             projects: 0,
             participants: 0,
             recordings: 0,
+            files: 0,
         });
         app.db.close();
+    });
+});
+
+describe("deleting only the file", () => {
+    it("keeps the transcript, highlights and insights, and deletes the file again after a restore", async () => {
+        const w = world();
+        const t = await w.project("keep");
+        const m = await transcribed(w, t.editor, t.study);
+        const h = await w.call(t.editor, "createHighlight", {
+            media: m.media.id,
+            startSegment: m.segments[1].id,
+            quote: "the CSV export is so slow",
+        });
+        const insight = await w.call(t.editor, "createInsight", {
+            project: "keep",
+            title: "Exports are slow",
+            highlights: String(h.highlight.id),
+        });
+        const share = await w.call(t.editor, "createShare", {
+            project: "keep",
+            highlights: String(h.highlight.id),
+            playback: true,
+        });
+        const visit = async (url: string) =>
+            (await w.app.web.handle(new Request(url), "198.51.100.7")).text();
+        expect(await visit(share.url)).toContain("/media/");
+        const older = join(w.dir, "older.db");
+        backup(w.app.db, older);
+
+        const page = browser(w, t.ids.editor);
+        const path = `/p/keep/media/${m.media.id}`;
+        expect(await (await page.get(path)).text()).toContain(
+            "Delete the file, keep the transcript",
+        );
+        await w.call(t.viewer, "deleteMediaFile", { media: m.media.id }, 403);
+        const dry = await w.call(t.editor, "deleteMediaFile", { media: m.media.id, dryRun: true });
+        expect(dry.result.media.hasFile).toBe(false);
+        expect(files(join(w.dir, "files"))).toHaveLength(1);
+
+        const done = await page.post("/do", {
+            _op: "deleteMediaFile",
+            _back: path,
+            media: String(m.media.id),
+        });
+        expect(done.status).toBe(303);
+        const html = await (await page.get(path)).text();
+        expect(html).toContain("The recording's file was deleted; its transcript is kept.");
+        expect(html).not.toContain("<audio");
+        const r = await w.call(t.viewer, "getMedia", { media: m.media.id });
+        expect(r.media).toMatchObject({
+            hasFile: false,
+            playbackUrl: null,
+            size: null,
+            sha256: null,
+            status: "transcribed",
+        });
+        expect(files(join(w.dir, "files"))).toEqual([]);
+        expect(w.app.db.all("SELECT * FROM file_removals")).toEqual([]);
+        const after = await w.call(t.viewer, "getMedia", { media: m.media.id });
+        expect(after.segments).toHaveLength(3);
+        expect(after.highlights.map((x: { startMs: number }) => x.startMs)).toEqual([
+            h.highlight.startMs,
+        ]);
+        expect(
+            (await w.call(t.viewer, "getInsight", { insight: insight.insight.id })).insight
+                .evidence,
+        ).toHaveLength(1);
+        expect((await w.call(t.viewer, "search", { q: "spreadsheet" })).results).toHaveLength(1);
+        // Share links still show the quote, with nothing to play.
+        const shared = await visit(share.url);
+        expect(shared).toContain("the CSV export is so slow");
+        expect(shared).not.toContain("/media/");
+        await w.call(t.editor, "deleteMediaFile", { media: m.media.id }, 409);
+        const again = await w.call(t.editor, "transcribeMedia", { media: m.media.id }, 409);
+        expect(again.error).toContain("file was deleted");
+        expect(
+            w.app.db.all("SELECT action FROM audit WHERE action = 'media.delete_file'"),
+        ).toHaveLength(1);
+        const log = readFileSync(join(w.dir, "erasures.jsonl"), "utf8");
+        expect(JSON.parse(log)).toMatchObject({ kind: "file", id: m.media.id });
+
+        // A backup from before brings the file's location back, until the deletion is reapplied.
+        const dbPath = join(w.dir, "quotecase.db");
+        w.app.db.close();
+        restore(dbPath, older, w.clock.t, (path) => new Db(path));
+        const app = openApp({
+            dbPath,
+            baseUrl: "https://research.example.com",
+            settings: {
+                filesDir: join(w.dir, "files"),
+                tmpDir: join(w.dir, "tmp"),
+                erasureLog: join(w.dir, "erasures.jsonl"),
+            },
+            now: () => w.clock.t,
+        });
+        const where = () =>
+            app.db.get<{ location: string | null }>("SELECT location FROM media WHERE id = $id", {
+                id: m.media.id,
+            })?.location;
+        expect(where()).not.toBeNull();
+        expect(await reapplyErasures(app.ctx)).toEqual({
+            projects: 0,
+            participants: 0,
+            recordings: 0,
+            files: 1,
+        });
+        expect(where()).toBeNull();
+        expect(
+            app.db.all("SELECT id FROM segments WHERE media_id = $m", { m: m.media.id }),
+        ).toHaveLength(3);
+        expect(app.db.all("SELECT * FROM file_removals")).toEqual([]);
+        expect((await reapplyErasures(app.ctx)).files).toBe(0);
+        app.db.close();
+    });
+
+    it("refuses while transcribing, and when there is no transcript to keep", async () => {
+        const w = world();
+        const t = await w.project("refuse");
+        const pdf = await w.upload(t.editor, t.study, Buffer.from("%PDF-1.7\n%..."), "a.pdf");
+        const none = await w.call(t.editor, "deleteMediaFile", { media: pdf.data.media.id }, 409);
+        expect(none.error).toContain("delete the recording instead");
+        w.engine.hold = true;
+        const r = await w.upload(t.editor, t.study, wav(), "call.wav");
+        const busy = await w.call(t.editor, "deleteMediaFile", { media: r.data.media.id }, 409);
+        expect(busy.error).toContain("being transcribed");
+        while (w.engine.inputs.length === 0) await new Promise((r) => setTimeout(r, 5));
+        w.engine.release();
+        await w.app.worker.idle();
+        await w.call(t.editor, "deleteMediaFile", { media: r.data.media.id });
+        expect(files(join(w.dir, "files"))).toHaveLength(1);
     });
 });
 

@@ -197,6 +197,7 @@ export function mediaJson(ctx: Ctx, v: Viewer, m: MediaRow) {
         createdAt: iso(m.created_at),
         link: `${ctx.baseUrl}/p/${project.slug}/media/${m.id}`,
         job: job ?? null,
+        hasFile: m.location !== null,
         playbackUrl: m.location !== null && v.user ? playbackUrl(ctx, m.id, v.user.id) : null,
     };
 }
@@ -311,6 +312,8 @@ export function queueJob(ctx: Ctx, v: Viewer, mediaId: number): void {
 
 export function transcribeMedia(ctx: Ctx, v: Viewer, p: P) {
     const m = owned<MediaRow>(ctx, v, MEDIA_SQL, p.media, "editor", "recording");
+    if (m.kind !== "document" && m.location === null)
+        throw conflict("this recording's file was deleted; only its transcript is left");
     if (m.kind === "document" || m.location === null)
         throw badRequest("only audio and video recordings can be transcribed");
     if (ctx.db.get("SELECT 1 FROM highlights WHERE media_id = $m", { m: m.id }))
@@ -517,7 +520,7 @@ export function erasePlan(ctx: Ctx, mediaIds: number[]) {
 }
 
 interface Erased {
-    kind: "media" | "participant" | "project";
+    kind: "media" | "participant" | "project" | "file";
     id: number;
     /** With the ID, tells this row from a later one that reused the ID. */
     created: number;
@@ -591,6 +594,43 @@ export function deleteMedia(ctx: Ctx, v: Viewer, p: P) {
     return { deleted: erase(ctx, v, [m.id], "media.delete") };
 }
 
+/** Queues a recording's stored file for removal and forgets where it was. */
+function forgetFile(ctx: Ctx, mediaId: number): void {
+    ctx.db.run(
+        `INSERT INTO file_removals (storage, location, created_at)
+         SELECT storage, location, $now FROM media WHERE id = $id AND location IS NOT NULL`,
+        { id: mediaId, now: ctx.now() },
+    );
+    ctx.db.run(
+        "UPDATE media SET storage = NULL, location = NULL, size = NULL, sha256 = NULL WHERE id = $id",
+        { id: mediaId },
+    );
+}
+
+/**
+ * Deletes a recording's stored file and keeps its transcript, highlights, notes and insights:
+ * a voice or a face identifies someone, and the words are often all the research needs.
+ */
+export function deleteMediaFile(ctx: Ctx, v: Viewer, p: P) {
+    const m = owned<MediaRow>(ctx, v, MEDIA_SQL, p.media, "editor", "recording");
+    if (m.location === null) throw conflict("this recording has no stored file");
+    if (
+        ctx.db.get("SELECT 1 FROM jobs WHERE media_id = $m AND status IN ('queued', 'running')", {
+            m: m.id,
+        })
+    )
+        throw conflict("this recording is being transcribed; wait until it has finished");
+    if (!ctx.db.get("SELECT 1 FROM segments WHERE media_id = $m", { m: m.id }))
+        throw conflict("there is no transcript to keep; delete the recording instead");
+    forgetFile(ctx, m.id);
+    audit(ctx, actor(v), "media.delete_file", m.id);
+    logErasure(ctx, v, [{ kind: "file", id: m.id, created: m.created_at }]);
+    v.after.push(async () => {
+        await removePending(ctx);
+    });
+    return { media: mediaJson(ctx, v, ctx.db.get<MediaRow>(MEDIA_SQL, { id: m.id }) as MediaRow) };
+}
+
 /**
  * Erases a participant: every recording of theirs with everything made from it, then the
  * participant. For consent withdrawals and GDPR erasure requests.
@@ -651,12 +691,13 @@ function eraseProject(
 
 /**
  * After a restore: erases again every project, participant and recording the erasure log says
- * was erased, if the restored database still has it (same ID and creation time).
+ * was erased, and deletes again the recording files deleted on their own, if the restored
+ * database still has them (same ID and creation time).
  */
 export async function reapplyErasures(
     ctx: Ctx,
-): Promise<{ projects: number; participants: number; recordings: number }> {
-    const none = { projects: 0, participants: 0, recordings: 0 };
+): Promise<{ projects: number; participants: number; recordings: number; files: number }> {
+    const none = { projects: 0, participants: 0, recordings: 0, files: 0 };
     const log = ctx.settings.erasureLog;
     if (!log) return none;
     let text: string;
@@ -665,11 +706,17 @@ export async function reapplyErasures(
     } catch {
         return none;
     }
-    const TABLE = { project: "projects", participant: "participants", media: "media" } as const;
+    const TABLE = {
+        project: "projects",
+        participant: "participants",
+        media: "media",
+        file: "media",
+    } as const;
     const found = {
         project: new Map<number, number>(),
         participant: new Map<number, number>(),
         media: new Map<number, number>(),
+        file: new Map<number, number>(),
     };
     for (const l of text.split("\n")) {
         if (l.trim() === "") continue;
@@ -689,6 +736,7 @@ export async function reapplyErasures(
         projects: found.project.size,
         participants: found.participant.size,
         recordings: 0,
+        files: 0,
     };
     ctx.db.tx(() => {
         const before = (
@@ -706,7 +754,13 @@ export async function reapplyErasures(
         counts.recordings =
             before -
             (ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM media") as { n: number }).n;
+        for (const id of found.file.keys())
+            if (ctx.db.get("SELECT 1 FROM media WHERE id = $id AND location IS NOT NULL", { id })) {
+                forgetFile(ctx, id);
+                counts.files++;
+            }
     });
     for (const f of v.after) await f();
+    if (counts.files > 0) await removePending(ctx);
     return counts;
 }
